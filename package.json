@@ -1,0 +1,12 @@
+{
+  "name": "nod",
+  "version": "0.1.0",
+  "description": "Your own assistant on Telegram. It does the work, then waits for your nod.",
+  "type": "module",
+  "private": true,
+  "license": "FSL-1.1-MIT",
+  "bin": { "nod": "src/nod.ts" },
+  "scripts": { "typecheck": "tsc --noEmit" },
+  "engines": { "bun": ">=1.4.0" },
+  "devDependencies": { "@types/bun": "latest", "typescript": "latest" }
+}
