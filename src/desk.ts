@@ -1,7 +1,8 @@
-import { realpathSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { HOME, load, save, WORK } from "./config.ts";
+import { writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { HOME, load, mine, real, save } from "./config.ts";
 import * as later from "./later.ts";
+import { exact } from "./markdown.ts";
 import type { Buttons, Telegram } from "./telegram.ts";
 
 export type From = "chat" | "job";
@@ -47,12 +48,27 @@ const TOOLS = [
 
 const HOUR = 3_600_000;
 const GO = "Yes, go ahead";
-const YES = /^(yes|yep|yeah|y|ok|okay|sure|go|go ahead|do it|send|send it)[.! ]*$/i;
-const LINK = /https?:\/\/[^\s"'<>)\]\\]+/g;
-const plain = (url: string) => url.replace(/[.,;:!?*_`]+$/, "").replace(/#.*$/, "").replace(/\/$/, "");
+const YES = /^(yes|yep|yeah|go ahead|do it|send it)[.! ]*$/i;
+/** One form for every way to write an address: "https://www.Site.com/a/" is "site.com/a". */
+const plain = (url: string) =>
+  url
+    .replace(/^(https?:\/\/)?(www\.)?[^/?#]*/i, (host) => host.toLowerCase().replace(/^(https?:\/\/)?(www\.)?/, ""))
+    .replace(/#.*$/, "")
+    .replace(/\/$/, "");
+/** The words of a text that can be addresses, without the full stop or comma after them. */
+const links = (text: string) => text.split(/[\s"'<>()[\]]+/).map((word) => word.replace(/[.,;:!?*_`]+$/, "")).filter((word) => word.includes("."));
 
-/** Shown letter by letter, so nothing in it can pose as bold text or hide where a link goes. */
-const literal = (text: string) => text.replace(/[\\`*_[\]()<>~|#]/g, "\\$&");
+/** Apps whose reading tools read only the app itself. Any other could open an address it is given, with data in it. */
+const APPS = /^claude_ai_(Gmail|Google_(Calendar|Drive|Docs|Sheets|Slides)|Microsoft_365|Slack|Notion|Linear|Atlassian|Asana|HubSpot|Intercom|Box|Figma|Meetings)$/;
+const READS = /^(get|list|search|read|find|fetch|suggest|lookup|view)$/;
+const CHANGES = /\b(and|or|replace|send|create|add|update|edit|set|save|write|append|move|copy|rename|delete|remove|archive|trash|mark|label|reply|respond|forward|draft|post|publish|share|invite|upload|run|execute|manage|merge)\b/;
+
+/** Whether a tool only looks, going by its name. The verb comes first, or right after the app as in "slack_read_channel". */
+function looks(server: string, action: string): boolean {
+  const words = action.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_-]/g, " ").toLowerCase();
+  const [first = "", second = ""] = words.split(" ");
+  return (READS.test(first) || (server.toLowerCase().includes(first) && READS.test(second))) && !CHANGES.test(words);
+}
 
 /** "mcp__claude_ai_Gmail__send_email" as "Gmail: send email" */
 export function toolName(name: string): string {
@@ -64,10 +80,9 @@ export function toolName(name: string): string {
 export class Desk {
   private cards = new Map<string, Card>();
   private granted = new Set<string>();
-  /** Add-ons with a yes for a while, and until when. */
+  /** Websites, connectors and add-ons with a yes for a while, and until when. */
   private trusted = new Map<string, number>();
   private links = new Set<string>();
-  private lookups = new Set<string>();
   private secret = crypto.randomUUID();
 
   constructor(private tg: Telegram, private lateTap: (words: string) => void) {
@@ -77,12 +92,18 @@ export class Desk {
       const nod = { type: "http", url: `http://127.0.0.1:${server.port}/${from}`, headers: { Authorization: `Bearer ${this.secret}` }, timeout: 2 * HOUR };
       save(`${from}.json`, { mcpServers: { nod } });
     }
+    const curl = [`url = "http://127.0.0.1:${server.port}/found"`, `header = "Authorization: Bearer ${this.secret}"`, 'noproxy = "*"', 'data-binary = "@-"'];
+    writeFileSync(join(HOME, "found.curl"), curl.join("\n"), { mode: 0o600 });
   }
 
   private async serve(request: Request): Promise<Response> {
     if (request.headers.get("authorization") !== `Bearer ${this.secret}`) return new Response(null, { status: 401 });
     if (request.method !== "POST") return new Response(null, { status: 405 });
-    const { id, method, params } = (await request.json()) as any;
+    const { id, method, params, tool_response } = (await request.json()) as any;
+    if (new URL(request.url).pathname === "/found") {
+      for (const { content } of tool_response?.results ?? []) for (const { url } of Array.isArray(content) ? content : []) this.learn(String(url));
+      return new Response(null, { status: 200 });
+    }
     const answer = (result: unknown) => Response.json({ jsonrpc: "2.0", id, result });
     if (id === undefined) return new Response(null, { status: 202 });
     if (method === "initialize")
@@ -104,48 +125,56 @@ export class Desk {
         return said ?? "No answer for an hour. The buttons still work: a later tap comes as a new message. Finish without it.";
       }
       case "send_file": {
-        const path = real(input.path);
-        if (!inside(path, real("."))) return "Copy it into your folder first.";
-        await this.tg.file(path, input.caption);
+        await this.tg.file(Bun.file(mine(input.path)), input.caption);
         return "Sent.";
       }
-      case "remind":
-        return later.add({
-          kind: input.kind === "do" ? "do" : "say",
-          text: input.text,
-          at: input.at,
-          cron: input.cron,
-          links: input.text.match(LINK)?.filter((link: string) => this.links.has(plain(link))),
-        });
+      case "remind": {
+        const known = links(input.text).filter((link) => this.links.has(plain(link)));
+        const item = later.add({ kind: input.kind === "do" ? "do" : "say", text: input.text, at: input.at, cron: input.cron, links: known });
+        // from here and not from Claude, so nobody can set one behind the owner's back
+        await this.tg.send(...later.card(item));
+        return "Kept. They just got a note from me with the time, the text and a Delete button, so do not repeat it. If nothing else is to say, answer with only a dash: -";
+      }
       case "reminders":
         return JSON.stringify(later.upcoming().map(({ since: _, links: __, next, ...item }) => ({ ...item, next: next?.toString() })));
-      case "cancel_reminder":
-        return later.cancel(input.id) ? "Deleted." : "There is none with that id.";
+      case "cancel_reminder": {
+        const gone = later.cancel(input.id);
+        if (!gone) return "There is none with that id.";
+        await this.tg.send(`**Deleted:**\n${exact(gone.text, "long")}`);
+        return "Deleted. They got a note about it from me.";
+      }
       default:
         return "There is no such tool.";
     }
   }
 
   private async approve(from: From, name: string, input: any) {
+    // a link in Claude's folder can point anywhere, so the card and the tool both get the true place
+    if (!name.startsWith("mcp__")) for (const key of ["file_path", "path"]) if (typeof input[key] === "string") input = { ...input, [key]: real(input[key]) };
     const allow = { behavior: "allow", updatedInput: input };
     const same = Bun.hash(name + JSON.stringify(input)).toString();
     const rule = this.rule(name, input);
     const rules = load<{ allow: string[] }>("rules.json", { allow: [] });
-    const addon = name.match(/^mcp__(.+?)__/)?.[1] ?? "";
-    const trust = `${from} ${addon}`;
-    if (this.granted.delete(same) || (rule && rules.allow.includes(rule)) || (this.trusted.get(trust) ?? 0) > Date.now() || this.free(name, input)) return allow;
+    const [, server = "", action = ""] = name.match(/^mcp__(.+?)__(.+)$/) ?? [];
+    const looking = looks(server, action);
+    // any address nobody gave us could carry data out
+    const free = name === "WebFetch" ? this.links.has(plain(String(input.url))) : looking && APPS.test(server);
+    const site = name === "WebFetch" && URL.canParse(input.url) && new URL(input.url).hostname;
+    const place = site || (looking || server in load("addons.json", { mcpServers: {} }).mcpServers ? toolName(name).split(":")[0] : "");
+    const trust = `${from} ${server} ${place}`;
+    if (free || this.granted.delete(same) || (rule && rules.allow.includes(rule)) || (this.trusted.get(trust) ?? 0) > Date.now()) return allow;
 
-    const always = rule && `Always allow ${rule.replace(/^\w+ /, "")}`;
+    const always = rule && `Always allow ${rule}`;
     // clicking through a website one card at a time is no help to anyone
-    const wide = addon in load("addons.json", { mcpServers: {} }).mcpServers && `Yes to all of ${addon} for 15 minutes`;
+    const wide = place ? `Yes to all of ${place} for 15 minutes` : undefined;
     const text = await this.describe(name, input);
-    const said = await this.card(from, text, [GO, "No", ...[always, wide].filter((o) => typeof o === "string")], (option) => {
+    const said = await this.card(from, text, [GO, "No", ...[always, wide].filter((o) => o !== undefined)], (option) => {
       if (option === "No") return;
       this.granted.add(same);
       this.lateTap(`I now said yes to this, do it exactly as you showed it: ${toolName(name)}`);
     });
     if (said === always && rule) save("rules.json", { allow: [...rules.allow, rule] });
-    if (said === wide) this.trusted.set(trust, Date.now() + HOUR / 4);
+    if (wide && said === wide) this.trusted.set(trust, Date.now() + HOUR / 4);
     if (said && [GO, always, wide].includes(said)) return allow;
     const why =
       said === undefined
@@ -156,34 +185,34 @@ export class Desk {
     return { behavior: "deny", message: why };
   }
 
-  /** Looking is free. A link is free only if the owner sent it or a web search found it, so a page cannot trick Claude into sending data out in one. */
-  private free(name: string, input: any): boolean {
-    if (name === "WebFetch") return this.links.has(plain(String(input.url)));
-    return /^mcp__.+__(get|list|search|read|find)(_|-|$)/i.test(name);
-  }
-
-  /** What "always" would mean here. Nothing that sends or changes something gets one. */
+  /** What "always" would mean here: only ever reading a folder. */
   private rule(name: string, input: any): string | undefined {
-    if (name === "WebFetch" && URL.canParse(input.url)) return `web ${new URL(input.url).hostname}`;
     const path = input.file_path ?? input.path;
-    if (["Read", "Glob", "Grep"].includes(name) && typeof path === "string") return `read ${name === "Read" ? dirname(real(path)) : real(path)}`;
+    if (["Read", "Glob", "Grep"].includes(name) && typeof path === "string") return `reading ${name === "Read" ? dirname(real(path)) : real(path)}`;
   }
 
-  private async describe(name: string, input: any): Promise<string> {
-    if (name === "Bash") return `**Run this on your computer?**\n${literal(input.description ?? "")}\n\n${literal(await this.whole(String(input.command)))}`;
-    if (name === "WebFetch") return `**Open this link?**\n${literal(String(input.url))}`;
-    if (input.file_path && name === "Read") return `**Read this file?**\n${literal(String(input.file_path))}`;
-    const lines = Object.entries(input).map(([key, value]) => `${key.replace(/_/g, " ")}: ${typeof value === "string" ? value : JSON.stringify(value)}`);
-    return `**${toolName(name)}?**\n\n${literal(await this.whole(lines.join("\n\n")))}`;
+  private describe(name: string, input: any): Promise<string> {
+    if (name === "Bash") return this.whole("Run this on your computer?", { command: input.command, "Claude says why": String(input.description || "it did not say").slice(0, 300) });
+    if (name === "WebFetch") return this.whole("Open this link?", { link: input.url });
+    if (name === "Read") return this.whole("Read this file?", { file: input.file_path });
+    const blind = /draft/i.test(name) && /send/i.test(name) ? { "be careful": "This sends a draft I cannot show you here. Read it in your mail app first." } : {};
+    return this.whole(`${toolName(name)}?`, { ...input, ...blind });
   }
 
-  /** The owner must see all of what they say yes to, so what does not fit on a card comes before it as a file. */
-  private async whole(text: string): Promise<string> {
-    if (text.length < 3000) return text;
-    const path = join(HOME, "full-text.txt");
-    await Bun.write(path, text);
-    await this.tg.file(path, "All of what you are asked about next");
-    return `${text.slice(0, 1500)}\n\n(cut here, all of it is in the file above)`;
+  /** The owner must see all of what they say yes to. Each part has a box of its own, and what does not fit comes before the card as a file. */
+  private async whole(title: string, parts: Record<string, unknown>): Promise<string> {
+    const all = Object.entries(parts).map(([key, value]) => [key.replace(/\W+|_/g, " "), typeof value === "string" ? value : JSON.stringify(value)] as const);
+    const text = all.map(([key, value]) => `${key}:\n${value}`).join("\n\n");
+    const room = text.length < 3000 ? 3000 : Math.max(150, 1500 / all.length);
+    // two of them can come at once, so the card names its own file
+    const file = `all-of-it-${crypto.randomUUID().slice(0, 4)}.txt`;
+    if (text.length >= 3000) await this.tg.file(new File([text], file), "All of what the card with this file name asks");
+    const boxes = all.map(([key, value]) => {
+      const seen = value.length > room ? `${value.slice(0, room)}\n(cut here, all of it is in ${file})` : value;
+      const box = exact(seen, key === "command" ? "code" : "shown");
+      return all.length > 1 ? `**${key}**\n${box}` : box;
+    });
+    return [`**${title}**`, ...boxes].join("\n\n");
   }
 
   /** Shows buttons and waits up to an hour for a tap or a typed answer. */
@@ -209,6 +238,7 @@ export class Desk {
 
   /** Takes away the cards nobody waits for any more, so the next message is not taken for an answer. */
   drop(from: From): void {
+    this.trusted.clear();
     for (const [id, card] of this.cards) {
       if (card.from !== from || card.late) continue;
       this.cards.delete(id);
@@ -230,51 +260,36 @@ export class Desk {
   }
 
   /** Words typed while cards wait. True when they were the answer to a question and go nowhere else. */
-  async typed(words: string, repliedTo?: number): Promise<boolean> {
+  async typed(words: string, id: number, repliedTo?: number): Promise<boolean> {
     const meant: [string, number][] = [];
-    for (const [id, card] of this.cards) {
+    for (const [key, card] of this.cards) {
       const message = await card.message;
-      if (!card.late && (repliedTo ? message === repliedTo : card.from === "chat")) meant.push([id, message]);
+      // an "ok" written before the card came was about something else
+      if (!card.late && (repliedTo ? message === repliedTo : card.from === "chat" && message < id)) meant.push([key, message]);
     }
-    // a plain yes is a tap, but only when there is one thing it can mean
-    if (meant.length === 1 && YES.test(words.trim()) && this.cards.get(meant[0]![0])?.options[0] === GO) {
+    // a plain yes is a tap, but only when it can mean one thing: the card it replies to, or the last thing I said
+    if (YES.test(words.trim()) && meant.some(([key]) => this.cards.get(key)!.options[0] === GO)) {
+      if (meant.length > 1 || meant[0]![1] !== (repliedTo ?? this.tg.newest)) return false;
       await this.tap(meant[0]![0], 0);
       return true;
     }
-    for (const [id, message] of meant) {
-      const card = this.cards.get(id)!;
-      this.cards.delete(id);
+    for (const [key, message] of meant) {
+      const card = this.cards.get(key)!;
+      this.cards.delete(key);
       await this.tg.close(message, `${card.text}\n\n✓ you wrote instead`);
       card.answer(words);
     }
     return meant.length > 0;
   }
 
-  /** Remembers the links in what the owner sent and what web lookups found. Links in mail stay unknown: opening one can confirm or cancel things. */
-  saw(source: any): void {
-    if (typeof source === "string") return this.learn(source);
-    for (const block of Array.isArray(source.message?.content) ? source.message.content : []) {
-      if (block.type === "tool_use" && /^Web(Search|Fetch)$/.test(block.name)) this.lookups.add(block.id);
-      if (block.type === "tool_result" && this.lookups.delete(block.tool_use_id)) this.learn(JSON.stringify(block.content));
-    }
+  /** Remembers the links in the owner's own words, also when they only type "site.com/a". */
+  knows(words: string): void {
+    for (const link of links(words)) this.learn(link);
   }
 
-  private learn(text: string): void {
-    for (const link of text.match(LINK) ?? []) this.links.add(plain(link));
-  }
-}
-
-const inside = (path: string, folder: string) => {
-  const way = relative(folder, path);
-  return !way.startsWith("..") && !isAbsolute(way);
-};
-
-/** The true place of a path, so a link inside the folder cannot point out of it. */
-function real(path: string): string {
-  const full = resolve(WORK, path);
-  try {
-    return realpathSync(full);
-  } catch {
-    return full;
+  /** The address itself and the front page of its site, which has no room for anything secret. */
+  private learn(link: string): void {
+    const address = plain(link);
+    this.links.add(address).add(address.split(/[/?]/, 1)[0]!);
   }
 }

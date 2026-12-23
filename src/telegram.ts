@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { WORK } from "./config.ts";
+import { mine } from "./config.ts";
 import { split, toHtml } from "./markdown.ts";
 
 const API = process.env.NOD_TELEGRAM_API ?? "https://api.telegram.org";
@@ -13,18 +13,21 @@ class Refused extends Error {
 
 export class Telegram {
   private last: Promise<unknown> = Promise.resolve();
+  /** The id of the last message that went out. */
+  newest = 0;
 
   constructor(private token: string, private chat = 0) {}
 
-  async call(method: string, params: Record<string, unknown> = {}, tries = 6): Promise<any> {
+  /** Waits for as long as Telegram cannot be reached, unless told how often to try. */
+  async call(method: string, params: Record<string, unknown> = {}, tries = Infinity, limit = 75_000): Promise<any> {
     const form = new FormData();
     for (const [key, value] of Object.entries(params))
       if (value !== undefined) form.append(key, value instanceof Blob ? value : typeof value === "string" ? value : JSON.stringify(value));
     for (let n = 1; ; n++) {
-      let wait = 2 ** n;
+      let wait = Math.min(2 ** n, 60);
       try {
         const body = Object.keys(params).length ? form : undefined;
-        const answer: any = await (await fetch(`${API}/bot${this.token}/${method}`, { method: "POST", body, signal: AbortSignal.timeout(75_000) })).json();
+        const answer: any = await (await fetch(`${API}/bot${this.token}/${method}`, { method: "POST", body, signal: AbortSignal.timeout(limit) })).json();
         if (answer.ok) return answer.result;
         if (answer.error_code < 500 && answer.error_code !== 429) throw new Refused(answer.error_code, answer.description);
         wait = answer.parameters?.retry_after ?? wait;
@@ -49,7 +52,7 @@ export class Telegram {
           if (e instanceof Refused && e.code === 400) return this.call("sendMessage", { ...message, text: part });
           throw e;
         });
-        id = result.message_id;
+        id = this.newest = result.message_id;
       }
       return id;
     });
@@ -59,16 +62,17 @@ export class Telegram {
 
   /** Puts the answer on a card and takes its buttons away. */
   async close(id: number, markdown: string): Promise<void> {
-    await this.call("editMessageText", { chat_id: this.chat, message_id: id, text: toHtml(markdown), parse_mode: "HTML" }).catch(() => {});
+    await this.call("editMessageText", { chat_id: this.chat, message_id: id, text: toHtml(markdown), parse_mode: "HTML" }, 3).catch(() => {});
   }
 
-  file(path: string, caption = ""): Promise<unknown> {
-    const kind = /\.(jpe?g|png|webp)$/i.test(path) ? "photo" : /\.(mp4|mov)$/i.test(path) ? "video" : "document";
+  file(file: Blob & { name?: string }, caption = ""): Promise<unknown> {
+    const kind = /\.(jpe?g|png|webp)$/i.test(file.name!) ? "photo" : /\.(mp4|mov)$/i.test(file.name!) ? "video" : "document";
     const words = { chat_id: this.chat, caption: toHtml(caption.slice(0, 1000)), parse_mode: "HTML" };
     const sent = this.last.then(async () => {
-      const send = (as: string) => this.call(`send${as[0]!.toUpperCase()}${as.slice(1)}`, { ...words, [as]: Bun.file(path) });
+      const send = (as: string) => this.call(`send${as[0]!.toUpperCase()}${as.slice(1)}`, { ...words, [as]: file }, 2, 600_000);
       // a picture too big or too long for Telegram still goes as a file
-      await send(kind).catch((e) => (kind !== "document" && e instanceof Refused ? send("document") : Promise.reject(e)));
+      const { message_id } = await send(kind).catch((e) => (kind !== "document" && e instanceof Refused ? send("document") : Promise.reject(e)));
+      this.newest = message_id;
     });
     this.last = sent.catch(() => {});
     return sent;
@@ -84,8 +88,8 @@ export class Telegram {
   async download(fileId: string, name: string): Promise<string> {
     const { file_path } = await this.call("getFile", { file_id: fileId });
     const safe = name.replace(/[^\p{L}\p{N}._ -]/gu, "_").replace(/^\.+/, "").slice(-80);
-    const path = join("inbox", `${new Date().toISOString().slice(0, 19).replace(/[T:]/g, "-")}-${safe || "file"}`);
-    await Bun.write(join(WORK, path), await fetch(`${API}/file/bot${this.token}/${file_path}`, { signal: AbortSignal.timeout(120_000) }));
+    const path = join("inbox", `${new Date().toISOString().slice(0, 19).replace(/[T:]/g, "-")}-${crypto.randomUUID().slice(0, 4)}-${safe || "file"}`);
+    await Bun.write(mine(path), await fetch(`${API}/file/bot${this.token}/${file_path}`, { signal: AbortSignal.timeout(120_000) }));
     return path;
   }
 }

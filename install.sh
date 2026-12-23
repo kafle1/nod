@@ -29,10 +29,19 @@ main() {
 
   printf '#!/bin/sh\nNOD_HOME="%s" exec "%s" "%s/app/src/nod.ts" "$@"\n' "$home" "$bun" "$home" >"$command"
   chmod +x "$command"
+  # a new Terminal must find the nod command, and Claude Code, which lives in the same folder
   case ":$PATH:" in
     *":$HOME/.local/bin:"*) ;;
-    *) echo "Add ~/.local/bin to your PATH to use the nod command." ;;
+    *)
+      case "${SHELL:-}" in */zsh) profile="$HOME/.zshrc" ;; *) profile="$HOME/.bashrc" ;; esac
+      echo 'export PATH="$HOME/.local/bin:$PATH"' >>"$profile"
+      export PATH="$HOME/.local/bin:$PATH"
+      ;;
   esac
+  if ! command -v claude >/dev/null; then
+    echo "Nod runs on Claude Code, which is not here yet. Getting it from claude.ai..."
+    curl -fsSL https://claude.ai/install.sh | bash
+  fi
 
   if [ -f "$home/config.json" ]; then
     "$command" start

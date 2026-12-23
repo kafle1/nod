@@ -20,7 +20,7 @@ export async function hear(path: string, tell: (words: string) => Promise<unknow
 }
 
 async function listen(command: string[]): Promise<string> {
-  const run = Bun.spawn(command, { cwd: ROOM, stdout: "pipe", stderr: "pipe" });
+  const run = Bun.spawn(command, { cwd: ROOM, stdout: "pipe", stderr: "pipe", timeout: 900_000 });
   const [words, complaint] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text()]);
   if (await run.exited) throw new Error(`I could not listen to it: ${complaint.trim().split("\n").at(-1)}`);
   return words.trim();

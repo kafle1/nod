@@ -1,9 +1,9 @@
 #!/usr/bin/env bun
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { join } from "node:path";
-import { Bot, log } from "./bot.ts";
-import { type Config, HOME, load, save } from "./config.ts";
+import { Bot } from "./bot.ts";
+import { type Config, HOME, inside, load, log, save, WORK } from "./config.ts";
 import { fail, login, logs, running, setup, start, stop, uninstall } from "./setup.ts";
 
 const HELP = `nod setup            first start, or change the bot
@@ -14,7 +14,7 @@ nod allow <folder>   let it work in one more folder without asking
 nod add browser      let it use Chrome
 nod add <name> <command>   give it any other tools (an MCP server)
 nod remove <name>    take those tools away
-nod logs             what it is doing, live
+nod logs             what went wrong, live
 nod update           get the newest version
 nod uninstall        remove it, your files stay
 nod run              run it here in this window`;
@@ -28,6 +28,8 @@ switch (command) {
     break;
   case "run":
     process.on("unhandledRejection", log);
+    // on the charger a Mac stays awake for as long as Nod runs
+    if (platform() === "darwin") Bun.spawn(["caffeinate", "-s", "-w", String(process.pid)]);
     await new Bot(config()).run();
     break;
   case "start":
@@ -49,26 +51,31 @@ switch (command) {
     break;
   case "allow": {
     const folder = argument && existsSync(argument) ? realpathSync(argument) : fail("Name a folder that exists: nod allow ~/projects/site");
-    if (folder === "/" || homedir().startsWith(folder)) fail("That is too much. Name one project folder.");
+    if (inside(homedir(), folder) || inside(HOME, folder) || inside(folder, HOME)) fail("That is too much. Name one project folder.");
     const now = config();
     save("config.json", { ...now, folders: [...new Set([...now.folders, folder])] });
     await start();
-    console.log(`Nod may now work in ${folder} without asking.`);
+    console.log(`Nod may now work in ${folder} without asking. Look over what it changed there before you use it.`);
     break;
   }
   case "add":
   case "remove": {
     config();
+    const chrome = argument === "browser" && !rest.length;
     const headless = platform() === "linux" && !process.env.DISPLAY ? ["--headless"] : [];
-    const [program, ...args] = rest.length || argument !== "browser" ? rest : ["bun", "x", "--bun", "@playwright/mcp@latest", ...headless];
-    if (!argument || !/^[a-z0-9-]+$/.test(argument) || (command === "add" && !program)) fail("Like this: nod add notes npx -y some-mcp-server");
+    const program = chrome ? ["bun", "x", "--bun", "@playwright/mcp@latest", "--output-dir", join(WORK, "browser"), ...headless] : rest;
+    if (!argument || !/^[a-z0-9-]+$/.test(argument) || (command === "add" && !program.length)) fail("Like this: nod add notes npx -y some-mcp-server");
     const { mcpServers } = load<{ mcpServers: Record<string, unknown> }>("addons.json", { mcpServers: {} });
-    if (command === "add") mcpServers[argument] = { command: program, args };
-    else if (argument in mcpServers) delete mcpServers[argument];
+    if (command === "add") {
+      // not in Claude's folder, where a planted file could change what the program does
+      mkdirSync(join(HOME, "addons"), { recursive: true });
+      mcpServers[argument] = { command: "sh", args: ["-c", 'cd "$0" && exec "$@"', join(HOME, "addons"), ...program] };
+    } else if (argument in mcpServers) delete mcpServers[argument];
     else fail(`There is none with that name. You have: ${Object.keys(mcpServers).join(", ") || "none"}`);
     save("addons.json", { mcpServers });
     await start();
-    console.log(command === "add" ? `Nod has ${argument} now. It still asks you before it uses it.` : `${argument} is gone.`);
+    console.log(command === "add" ? `Nod has ${argument} now. It asks you before it changes anything with it.` : `${argument} is gone.`);
+    if (command === "add" && chrome) console.log("It needs Google Chrome on this computer. To use a site you sign in to, ask Nod to open it, then sign in yourself in that window.");
     break;
   }
   case "logs":

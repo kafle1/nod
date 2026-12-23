@@ -28,10 +28,11 @@ export async function setup(): Promise<void> {
   console.log("1. Claude is signed in ✓\n");
 
   let token = old.token;
+  console.log("2. Make your bot: open https://t.me/BotFather, send /newbot, and answer its two questions.\n   It then gives you a token, a long line like 8123456789:AAH4x...\n");
   while (!token || !(await botName(token))) {
-    console.log("2. Make your bot: open https://t.me/BotFather, send /newbot, and pick a name.");
-    token = prompt("   Paste the token it gives you:")?.trim();
-    if (!token) fail("No token, nothing was changed.");
+    if (token) console.log("   Telegram does not know that token. Copy the whole line from BotFather.");
+    token = prompt("   Paste the token here:")?.trim();
+    if (!token) fail("No token, nothing was changed. Start again with: nod setup");
   }
   const bot = await botName(token);
   console.log(`2. Your bot is @${bot} ✓\n`);
@@ -43,18 +44,19 @@ export async function setup(): Promise<void> {
     await stop();
     // only someone who sees this screen knows the code, so nobody else can claim the bot
     const code = crypto.randomUUID().slice(0, 8);
-    console.log(`3. Open this on your phone or here, and press Start:\n\n   https://t.me/${bot}?start=${code}\n\n   Waiting for you...`);
+    console.log(`3. Open this and press Start:\n\n   https://t.me/${bot}?start=${code}\n\n   Or send @${bot} this code from your phone: ${code}\n\n   Waiting for you...`);
     let offset = 0;
     while (!owner)
       for (const update of await tg.call("getUpdates", { offset, timeout: 50, allowed_updates: ["message"] })) {
         offset = update.update_id + 1;
         const { from, text } = update.message ?? {};
-        if (text === `/start ${code}`) [owner, name] = [from.id as number, from.first_name as string];
+        if (text?.replace("/start", "").trim() === code) [owner, name] = [from.id as number, from.first_name as string];
       }
     save("state.json", { offset });
   }
   let tz = old.tz ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-  if (!old.tz) do tz = prompt("\n   Your time zone, like Europe/Paris:", tz)?.trim() || tz;
+  // a rented server runs on UTC, its owner rarely does
+  if (!old.tz && /UTC|GMT/.test(tz)) do tz = prompt("\n   Your time zone, like Europe/Paris:", tz)?.trim() || tz;
   while (!isZone(tz));
   const config: Config = { folders: [], ...old, token, owner, name: name ?? "you", tz };
   save("config.json", config);
@@ -63,20 +65,22 @@ export async function setup(): Promise<void> {
   if (!old.token) {
     process.env.TZ = config.tz;
     later.add({ kind: "do", cron: "30 7 * * *", text: MORNING });
-    later.add({ kind: "do", cron: "0 10,13,16,19 * * *", text: CHECK });
+    later.add({ kind: "do", cron: "0 10,13,17 * * *", text: CHECK });
   }
   await install();
   await new Telegram(token, owner).send(HELLO.replace("{name}", config.name));
-  console.log("Nod is running. Say hi to it on Telegram.\n");
+  console.log(`Nod is running. Say hi to it on Telegram.${MAC ? "\nIt works while this Mac is awake: keep it plugged in with the lid open." : ""}\n`);
 }
 
 const HELLO = `**Hi {name}, I am ready.**
 
-Text me what you need, or send a voice note, a photo or a file.
+Text me what you need, or send a voice note, a photo or a file. Try this now: *remind me in 2 minutes to stretch*
 
-I look things up on my own. Before I send, buy, post or change anything, I show you exactly what and wait for your tap.
+**Your mail and calendar:** connect them once at https://claude.ai/settings/connectors, send /new, then ask me what is on today.
 
-I set up a morning brief at 7:30 and four quiet checks a day. /reminders shows them, and you can delete them there.`;
+I look things up on my own. Before I send, post or change anything, I show you exactly what and wait for your tap.
+
+At 7:30 you get a morning brief, and three times a day I check quietly if something needs you. /reminders shows these, and you can delete them there.`;
 const MORNING = `Morning brief. With the mail and calendar connectors, look at today's meetings and the mail since yesterday evening. Tell them in at most 80 words: today's meetings with times and any clash, then what needs an answer today, most urgent first. Read jobs.md for what is waiting for them. If no connector is there, say once that connecting mail and calendar at claude.ai, Settings, Connectors makes this useful, and note in memory.md that you said it.`;
 const CHECK = `Quiet check. With the mail and calendar connectors, look for something new since the last few hours that a good assistant would interrupt them for: a person waiting on them, a meeting that moved, money, a deadline today. Newsletters, receipts and sales pitches never count. Read inbox-seen.md first and do not tell them the same thing twice, then add what you told them there, one line each, and keep it under 100 lines. Nothing worth it, or no connector: only a dash.`;
 

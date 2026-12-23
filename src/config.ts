@@ -1,6 +1,6 @@
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 export const HOME = process.env.NOD_HOME ?? join(homedir(), ".nod");
 /** The only folder Claude may change without asking. */
@@ -21,7 +21,12 @@ export interface Config {
 
 export function load<T>(file: string, fallback: T): T {
   const path = join(HOME, file);
-  return existsSync(path) ? { ...fallback, ...JSON.parse(readFileSync(path, "utf8")) } : fallback;
+  if (!existsSync(path)) return fallback;
+  try {
+    return { ...fallback, ...JSON.parse(readFileSync(path, "utf8")) };
+  } catch (e) {
+    throw new Error(`${path} is not valid JSON: ${(e as Error).message}`);
+  }
 }
 
 /** Written beside and moved over, so a crash never leaves half a file. Only the owner can read it. */
@@ -29,6 +34,32 @@ export function save(file: string, value: unknown): void {
   const path = join(HOME, file);
   writeFileSync(`${path}.new`, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
   renameSync(`${path}.new`, path);
+}
+
+export const inside = (path: string, folder: string) => {
+  const way = relative(folder, path);
+  return !way.startsWith("..") && !isAbsolute(way);
+};
+
+/** The true place of a path in Claude's folder, also of a file that is not there yet, so a planted link cannot point out of it. */
+export function real(path: string): string {
+  const full = resolve(WORK, path);
+  try {
+    return realpathSync(full);
+  } catch {
+    return full === "/" ? full : join(real(dirname(full)), basename(full));
+  }
+}
+
+/** The same path when it truly is in Claude's folder. */
+export function mine(path: string): string {
+  const place = real(path);
+  if (!inside(place, real("."))) throw new Error(`${path} is not in your folder.`);
+  return place;
+}
+
+export function log(what: unknown): void {
+  console.error(new Date().toISOString().slice(0, 19), what instanceof Error ? what.message : what);
 }
 
 export const clock = (at: Date | number) =>

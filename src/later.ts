@@ -1,4 +1,6 @@
-import { clock, load, save } from "./config.ts";
+import { clock, load, log, save } from "./config.ts";
+import { exact } from "./markdown.ts";
+import type { Buttons } from "./telegram.ts";
 
 /** A reminder ("say") goes out as it is, a job ("do") is done by Claude at that time. */
 export interface Item {
@@ -17,26 +19,28 @@ const list = () => load<{ items: Item[] }>("later.json", { items: [] }).items;
 const keep = (items: Item[]) => save("later.json", { items });
 const next = (item: Item): Date | null => (item.at ? new Date(item.at) : Bun.cron.parse(item.cron!, new Date(item.since)));
 
-export function add(item: Omit<Item, "id" | "since">): string {
-  if (!item.at === !item.cron) return "Not kept: give either at or cron.";
-  if (item.at && !/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(item.at)) return "Not kept: at must look like 2026-12-25T17:00.";
+export function add(item: Omit<Item, "id" | "since">): Item {
+  if (!item.at === !item.cron) throw new Error("Not kept: give either at or cron.");
+  if (item.at && !/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(item.at)) throw new Error("Not kept: at must look like 2026-12-25T17:00.");
   const fresh = { ...item, id: Math.random().toString(36).slice(2, 7), since: Date.now() };
-  let first: Date | null;
-  try {
-    first = next(fresh);
-  } catch (e) {
-    return `Not kept: ${(e as Error).message}`;
-  }
-  if (!first || Number.isNaN(+first)) return "Not kept: that time never comes.";
-  if (+first <= Date.now()) return `Not kept: that time is past, it is ${clock(Date.now())} now.`;
+  const first = next(fresh);
+  if (!first || Number.isNaN(+first)) throw new Error("Not kept: that time never comes.");
+  if (+first <= Date.now()) throw new Error(`Not kept: that time is past, it is ${clock(Date.now())} now.`);
   keep([...list(), fresh]);
-  return `Kept as ${fresh.id}. ${item.cron ? "First" : "Comes"} ${clock(first)}.`;
+  return fresh;
 }
 
-export function cancel(id: string): boolean {
+/** One reminder as the owner sees it. A job shows all of its text, because Claude wrote it and will follow it alone. */
+export function card(item: Item): [string, Buttons] {
+  const at = next(item);
+  const text = item.kind === "do" ? `, a job for me\n${exact(item.text, "long")}` : `\n${item.text}`;
+  return [`**${at ? clock(at) : "Never"}**${item.cron ? ", again and again" : ""}${text}`, [[{ text: "Delete", data: `later:${item.id}` }]]];
+}
+
+export function cancel(id: string): Item | undefined {
   const items = list();
   keep(items.filter((i) => i.id !== id));
-  return items.some((i) => i.id === id);
+  return items.find((i) => i.id === id);
 }
 
 export const upcoming = () =>
@@ -44,13 +48,16 @@ export const upcoming = () =>
     .map((item) => ({ ...item, next: next(item) }))
     .sort((a, b) => +(a.next ?? 0) - +(b.next ?? 0));
 
-/** Hands over what is due. One that fails stays and is tried again at the next look. */
-export async function run(deliver: (item: Item, late: string) => Promise<void>, paused: boolean): Promise<void> {
+/** Hands over what is due. One that fails is put back for the next look. */
+export async function run(deliver: (item: Item, late: string) => Promise<void>, noJobs: () => boolean): Promise<void> {
   const now = Date.now();
-  for (const item of upcoming()) {
-    if (!item.next || +item.next > now || (paused && item.kind === "do")) continue;
-    await deliver(item, now - +item.next > 600_000 ? ` (this was for ${clock(item.next)})` : "");
-    // read again: one may have been added or cancelled while this went out
+  for (const { next: at, ...item } of upcoming()) {
+    if (!at || +at > now || (item.kind === "do" && noJobs())) continue;
+    // off the list before it goes out, or a full disk would send it again every few seconds
     keep(list().flatMap((i) => (i.id !== item.id ? [i] : i.cron ? [{ ...i, since: now }] : [])));
+    await deliver(item, now - +at > 600_000 ? ` (this was for ${clock(at)})` : "").catch((e) => {
+      log(e);
+      keep([...list().filter((i) => i.id !== item.id), item]);
+    });
   }
 }
