@@ -56,7 +56,8 @@ export class Telegram {
           if (e instanceof Refused && e.code === 400) return this.call("sendMessage", { ...message, text: part });
           throw e;
         });
-        id = this.newest = result.message_id;
+        id = result.message_id;
+        this.newest = Math.max(this.newest, id); // a file can arrive in between
       }
       return id;
     });

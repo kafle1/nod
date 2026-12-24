@@ -180,6 +180,7 @@ export class Bot {
         return this.stop();
       case "new":
         clearTimeout(this.retry);
+        this.tg.dropFiles();
         this.state.session = "";
         this.state.waiting = [];
         await this.open();
@@ -210,9 +211,9 @@ export class Bot {
   }
 
   private async stop(): Promise<void> {
+    this.tg.dropFiles();
     if (!this.busy && !this.jobs.size && !this.helpers.length && !this.state.waiting.length) return this.say("Nothing is running.");
     clearTimeout(this.retry);
-    this.tg.dropFiles();
     this.desk.drop("job");
     this.desk.drop("chat");
     const jobs = [...this.jobs.values()];
