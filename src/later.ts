@@ -20,6 +20,7 @@ const keep = (items: Item[]) => save("later.json", { items });
 const next = (item: Item): Date | null => (item.at ? new Date(item.at) : Bun.cron.parse(item.cron!, new Date(item.since)));
 
 export function add(item: Omit<Item, "id" | "since">): Item {
+  if (!item.text?.trim()) throw new Error("Not kept: there is no text.");
   if (!item.at === !item.cron) throw new Error("Not kept: give either at or cron.");
   if (item.at && !/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(item.at)) throw new Error("Not kept: at must look like 2026-12-25T17:00.");
   const fresh = { ...item, id: Math.random().toString(36).slice(2, 7), since: Date.now() };

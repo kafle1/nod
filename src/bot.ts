@@ -169,6 +169,11 @@ export class Bot {
     return parts.join("\n").trim();
   }
 
+  /** For what nobody has to wait for. /stop must get through while Telegram is slow. */
+  private say(...message: Parameters<Telegram["send"]>): void {
+    this.tg.send(...message).catch(log);
+  }
+
   private async command(name: string): Promise<void> {
     switch (name) {
       case "stop":
@@ -178,16 +183,14 @@ export class Bot {
         this.state.session = "";
         this.state.waiting = [];
         await this.open();
-        await this.tg.send("Fresh chat. I still have my notes about you.");
-        return;
+        return this.say("Fresh chat. I still have my notes about you.");
       case "pause":
         this.state.paused = !this.state.paused;
-        await this.tg.send(this.state.paused ? "Timed jobs are paused. Reminders still come. /pause again to go on." : "Timed jobs are on again.");
-        return;
+        return this.say(this.state.paused ? "Timed jobs are paused. Reminders still come. /pause again to go on." : "Timed jobs are on again.");
       case "reminders": {
         const items = later.upcoming();
-        if (!items.length) await this.tg.send("Nothing is set. Try: *remind me tomorrow at 9 to water the plants*");
-        for (const item of items) await this.tg.send(...later.card(item));
+        if (!items.length) this.say("Nothing is set. Try: *remind me tomorrow at 9 to water the plants*");
+        for (const item of items) this.say(...later.card(item));
         return;
       }
       case "status": {
@@ -199,17 +202,17 @@ export class Bot {
           this.usage && `**Your Claude plan:** ${this.usage}`,
           this.state.paused && "Timed jobs are paused. /pause to go on.",
         ];
-        await this.tg.send(lines.filter(Boolean).join("\n\n"));
-        return;
+        return this.say(lines.filter(Boolean).join("\n\n"));
       }
       default:
-        await this.tg.send(HELP);
+        this.say(HELP);
     }
   }
 
   private async stop(): Promise<void> {
-    if (!this.busy && !this.jobs.size && !this.helpers.length && !this.state.waiting.length) return void (await this.tg.send("Nothing is running."));
+    if (!this.busy && !this.jobs.size && !this.helpers.length && !this.state.waiting.length) return this.say("Nothing is running.");
     clearTimeout(this.retry);
+    this.tg.dropFiles();
     this.desk.drop("job");
     this.desk.drop("chat");
     const jobs = [...this.jobs.values()];
@@ -230,7 +233,7 @@ export class Bot {
       await this.open();
       this.askAgain();
     }
-    await this.tg.send("Stopped.");
+    this.say("Stopped.");
   }
 
   private ask(words: string): void {

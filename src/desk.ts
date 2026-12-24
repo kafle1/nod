@@ -121,6 +121,7 @@ export class Desk {
         return JSON.stringify(await this.approve(from, input.tool_name, input.input ?? {}));
       case "ask": {
         const options = input.options.map(String);
+        if (!String(input.question ?? "").trim()) throw new Error("the question is empty.");
         const said = await this.card(from, input.question, options, (o) => this.lateTap(`Your earlier question was "${input.question}". My answer: ${o}`));
         return said ?? "No answer for an hour. The buttons still work: a later tap comes as a new message. Finish without it.";
       }

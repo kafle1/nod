@@ -13,13 +13,16 @@ class Refused extends Error {
 
 export class Telegram {
   private last: Promise<unknown> = Promise.resolve();
+  /** Files go in a row of their own: one can take minutes, and words must not wait behind it. */
+  private lastFile: Promise<unknown> = Promise.resolve();
+  private uploads = new AbortController();
   /** The id of the last message that went out. */
   newest = 0;
 
   constructor(private token: string, private chat = 0) {}
 
   /** Waits for as long as Telegram cannot be reached, unless told how often to try. */
-  async call(method: string, params: Record<string, unknown> = {}, tries = Infinity, limit = 75_000): Promise<any> {
+  async call(method: string, params: Record<string, unknown> = {}, tries = Infinity, limit = 75_000, stop?: AbortSignal): Promise<any> {
     const form = new FormData();
     for (const [key, value] of Object.entries(params))
       if (value !== undefined) form.append(key, value instanceof Blob ? value : typeof value === "string" ? value : JSON.stringify(value));
@@ -27,7 +30,8 @@ export class Telegram {
       let wait = Math.min(2 ** n, 60);
       try {
         const body = Object.keys(params).length ? form : undefined;
-        const answer: any = await (await fetch(`${API}/bot${this.token}/${method}`, { method: "POST", body, signal: AbortSignal.timeout(limit) })).json();
+        const signal = AbortSignal.any([AbortSignal.timeout(limit), ...(stop ? [stop] : [])]);
+        const answer: any = await (await fetch(`${API}/bot${this.token}/${method}`, { method: "POST", body, signal })).json();
         if (answer.ok) return answer.result;
         if (answer.error_code < 500 && answer.error_code !== 429) throw new Refused(answer.error_code, answer.description);
         wait = answer.parameters?.retry_after ?? wait;
@@ -68,14 +72,22 @@ export class Telegram {
   file(file: Blob & { name?: string }, caption = ""): Promise<unknown> {
     const kind = /\.(jpe?g|png|webp)$/i.test(file.name!) ? "photo" : /\.(mp4|mov)$/i.test(file.name!) ? "video" : "document";
     const words = { chat_id: this.chat, caption: toHtml(caption.slice(0, 1000)), parse_mode: "HTML" };
-    const sent = this.last.then(async () => {
-      const send = (as: string) => this.call(`send${as[0]!.toUpperCase()}${as.slice(1)}`, { ...words, [as]: file }, 2, 600_000);
+    const { signal } = this.uploads;
+    const sent = Promise.all([this.last, this.lastFile]).then(async () => {
+      signal.throwIfAborted();
+      const send = (as: string) => this.call(`send${as[0]!.toUpperCase()}${as.slice(1)}`, { ...words, [as]: file }, 2, 600_000, signal);
       // a picture too big or too long for Telegram still goes as a file
       const { message_id } = await send(kind).catch((e) => (kind !== "document" && e instanceof Refused ? send("document") : Promise.reject(e)));
-      this.newest = message_id;
+      this.newest = Math.max(this.newest, message_id);
     });
-    this.last = sent.catch(() => {});
+    this.lastFile = sent.catch(() => {});
     return sent;
+  }
+
+  /** Ends the files that are still on their way. */
+  dropFiles(): void {
+    this.uploads.abort();
+    this.uploads = new AbortController();
   }
 
   /** The reply as it is being written. Telegram drops it after 30 seconds or when a message arrives. */

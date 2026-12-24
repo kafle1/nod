@@ -1,11 +1,11 @@
 import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { ADDONS, type Config, HOME, log, WORK } from "./config.ts";
+import { ADDONS, type Config, HOME, log, save, WORK } from "./config.ts";
 
 const CLAUDE = process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude");
 const PRIVATE = ["config.json", "state.json", "chat.json", "job.json", "found.curl"].map((f) => join(HOME, f));
-const settings = (folders: string[]) => ({
+const settings = (folders: string[], parts = folders.flatMap((f) => gitParts(f))) => ({
   // a chat that lives for months would otherwise grow until each short question costs a lot of the plan
   autoCompactWindow: 120_000,
   // Nod shows its own notes to the owner, Claude Code's would be kept unseen
@@ -22,8 +22,9 @@ const settings = (folders: string[]) => ({
     filesystem: {
       denyRead: ["~/"],
       allowRead: [WORK, ...folders, join(HOME, "bun"), join(CLAUDE, "shell-snapshots")],
-      // a link planted here would send the browser's files elsewhere
-      denyWrite: [join(WORK, "browser"), ...folders.flatMap((f) => gitParts(f))],
+      // a link planted in the browser's folder would send its files elsewhere
+      // Linux takes about 3000 of these, so with more than 500 projects commands may only read there
+      denyWrite: [join(WORK, "browser"), ...(parts.length > 1500 ? folders : parts)],
     },
   },
 });
@@ -66,10 +67,11 @@ export interface Session {
 export function startClaude(config: Config, kind: "chat" | "job", extra: string[], onEvent: (event: any) => void): Session {
   const { CLAUDECODE: _, ...env } = process.env;
   const folders = config.folders.filter((f) => existsSync(f));
+  save("settings.json", settings(folders)); // a file, because a start command has a limit and many projects would pass it
   const args = [
     ...["-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json"],
     ...["--include-partial-messages", "--replay-user-messages", "--setting-sources", ""],
-    ...["--settings", JSON.stringify(settings(folders)), "--permission-mode", "acceptEdits"],
+    ...["--settings", join(HOME, "settings.json"), "--permission-mode", "acceptEdits"],
     ...["--mcp-config", join(HOME, `${kind}.json`), ...(existsSync(ADDONS) ? [ADDONS] : [])],
     ...["--permission-prompt-tool", "mcp__nod__approve"],
     ...["--allowedTools", FREE.join(","), "--tools", TOOLS.join(",")],
