@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { HOME, load, mine, real, save } from "./config.ts";
+import { contents, HOME, load, real, save } from "./config.ts";
 import * as later from "./later.ts";
 import { exact } from "./markdown.ts";
 import type { Buttons, Telegram } from "./telegram.ts";
@@ -125,7 +125,7 @@ export class Desk {
         return said ?? "No answer for an hour. The buttons still work: a later tap comes as a new message. Finish without it.";
       }
       case "send_file": {
-        await this.tg.file(Bun.file(mine(input.path)), input.caption);
+        await this.tg.file(contents(input.path, 50e6), input.caption); // the most Telegram takes from a bot
         return "Sent.";
       }
       case "remind": {
@@ -152,7 +152,7 @@ export class Desk {
     // a link in Claude's folder can point anywhere, so the card and the tool both get the true place
     if (!name.startsWith("mcp__")) for (const key of ["file_path", "path"]) if (typeof input[key] === "string") input = { ...input, [key]: real(input[key]) };
     const allow = { behavior: "allow", updatedInput: input };
-    const same = Bun.hash(name + JSON.stringify(input)).toString();
+    const same = name + JSON.stringify(input);
     const rule = this.rule(name, input);
     const rules = load<{ allow: string[] }>("rules.json", { allow: [] });
     const [, server = "", action = ""] = name.match(/^mcp__(.+?)__(.+)$/) ?? [];
@@ -185,10 +185,12 @@ export class Desk {
     return { behavior: "deny", message: why };
   }
 
-  /** What "always" would mean here: only ever reading a folder. */
+  /** What "always" would mean here: only ever reading. A search also goes through every folder inside, so it has a yes of its own. */
   private rule(name: string, input: any): string | undefined {
     const path = input.file_path ?? input.path;
-    if (["Read", "Glob", "Grep"].includes(name) && typeof path === "string") return `reading ${name === "Read" ? dirname(real(path)) : real(path)}`;
+    if (typeof path !== "string") return;
+    if (name === "Read") return `reading files in ${dirname(real(path))}`;
+    if (name === "Glob" || name === "Grep") return `searching ${real(path)} and everything inside it`;
   }
 
   private describe(name: string, input: any): Promise<string> {

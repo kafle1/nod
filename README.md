@@ -62,7 +62,7 @@ For everything else, also for reading with a less common connector, you get a ca
 
 What it notes down about you, it shows you too. You can edit those notes in `~/.nod/work/memory.md`.
 
-Some cards have a third button. For a folder, you can always allow reading it. For a website, for a less common connector, or for tools you added yourself such as the browser, you can say yes to everything for 15 minutes. With such a connector that covers only looking things up, but it may open any address to do it. In the browser that includes buttons like "Buy", so watch it when you do. `/stop` ends it early.
+Some cards have a third button. For a file, you can always allow reading the files in that folder. For a search, you can always allow searching that folder and everything inside it. For a website, for a less common connector, or for tools you added yourself such as the browser, you can say yes to everything for 15 minutes. With such a connector that covers only looking things up, but it may open any address to do it. In the browser that includes buttons like "Buy", so watch it when you do. `/stop` ends it early.
 
 ## What to know before you use it
 

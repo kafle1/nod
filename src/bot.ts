@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { startClaude, type Session } from "./claude.ts";
-import { clock, type Config, HOME, load, log, mine, save, WORK } from "./config.ts";
+import { clock, type Config, contents, HOME, load, log, save, WORK } from "./config.ts";
 import { Desk, toolName } from "./desk.ts";
 import * as later from "./later.ts";
 import { exact } from "./markdown.ts";
@@ -313,7 +313,8 @@ export class Bot {
 
   /** Claude's notes about the owner. They go into every later chat, so the owner sees each new line. */
   private async remembered(): Promise<string> {
-    const notes = await Promise.try(() => Bun.file(mine("memory.md")).text()).catch(() => ""); // none yet
+    // when they cannot be read, both the owner and Claude get to see why
+    const notes = await Promise.try(() => contents("memory.md", 100_000).text()).catch((e) => (e.code === "ENOENT" ? "" : `(My notes in memory.md cannot be read: ${e.message})`));
     const seen = this.state.memory.split("\n");
     const fresh = notes.split("\n").filter((line) => line.trim() && !seen.includes(line));
     if (notes === this.state.memory) return notes;
@@ -400,9 +401,10 @@ export class Bot {
   private async due(item: later.Item, late: string): Promise<void> {
     if (item.kind === "do") {
       if (this.jobs.has(item.id)) return; // the last run is still at it
-      this.state.jobs.push(item);
-      this.keep();
-      return this.job(item, late);
+      this.job(item, late);
+      // only once it runs: one that cannot start goes back on the list and must not be kept twice
+      this.state.jobs = [...this.state.jobs.filter((job) => job.id !== item.id), item];
+      return this.keep();
     }
     await this.tg.send(`${item.text}${late}`, [[{ text: "In an hour", data: "again:1" }, { text: "Tomorrow", data: "again:24" }]]);
     this.note(`Reminder: ${item.text}`);

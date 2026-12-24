@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, readSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
@@ -56,6 +56,21 @@ export function mine(path: string): string {
   const place = real(path);
   if (!inside(place, real("."))) throw new Error(`${path} is not in your folder.`);
   return place;
+}
+
+/** A file from Claude's folder. Claude can also make a pipe there, and reading one waits forever and stops all of Nod. */
+export function contents(path: string, most: number): File {
+  const place = mine(path);
+  const file = openSync(place, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+  try {
+    const about = fstatSync(file);
+    if (!about.isFile()) throw new Error(`${path} is not a normal file.`);
+    if (about.size > most) throw new Error(`${path} is over ${most / 1e6} MB.`);
+    const bytes = new Uint8Array(about.size);
+    return new File([bytes.subarray(0, readSync(file, bytes))], basename(place), { type: Bun.file(place).type });
+  } finally {
+    closeSync(file);
+  }
 }
 
 export function log(what: unknown): void {
